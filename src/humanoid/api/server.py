@@ -168,6 +168,7 @@ def main() -> None:
 
     setup_logging()
     backend = BackendApplication()
+    backend.log_service.capture_stderr()
     app = create_app(backend)
     try:
         server = make_server(

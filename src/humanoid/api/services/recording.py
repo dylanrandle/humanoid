@@ -13,7 +13,8 @@ from humanoid.config.recording import (
     ALL_CHANNELS_PATTERN,
     LCM_LOGGER_COMMAND,
     RECORDING_POLL_SECONDS,
-    SUBPROCESS_WAIT_TIMEOUT_SEC,
+    RECORDING_STOP_TIMEOUT_SECONDS,
+    RECORDING_WORKER_JOIN_TIMEOUT_SECONDS,
 )
 from humanoid.constants import DEFAULT_LCM_URL
 from humanoid.logger import get_logger
@@ -115,7 +116,7 @@ class RecordingService:
         self._closed.set()
         self.finalize()
         if self._worker is not None:
-            self._worker.join(timeout=SUBPROCESS_WAIT_TIMEOUT_SEC)
+            self._worker.join(timeout=RECORDING_WORKER_JOIN_TIMEOUT_SECONDS)
 
     @contextmanager
     def recording(self) -> Iterator[str]:
@@ -186,7 +187,10 @@ class RecordingService:
             self._set_status(RecordingState.STOPPED)
             return
 
-        logger.info("Stopping recording: Sending SIGINT to lcm-logger...")
+        logger.info(
+            "Stopping recording: Sending SIGINT to lcm-logger; allowing up to %.1fs to flush...",
+            RECORDING_STOP_TIMEOUT_SECONDS,
+        )
         self._set_status(
             RecordingState.STOPPING,
             file_name=self.recording_status.file_name,
@@ -196,16 +200,22 @@ class RecordingService:
         try:
             # Send SIGINT so lcm-logger flushes buffers and exits cleanly
             self.process.send_signal(signal.SIGINT)
-            exit_code = self.process.wait(timeout=SUBPROCESS_WAIT_TIMEOUT_SEC)
+            exit_code = self.process.wait(timeout=RECORDING_STOP_TIMEOUT_SECONDS)
             if exit_code == 0:
                 logger.info("lcm-logger subprocess terminated cleanly.")
             else:
                 error = f"lcm-logger exited with code {exit_code} while stopping."
         except subprocess.TimeoutExpired:
-            logger.warning("lcm-logger did not exit cleanly. Killing subprocess...")
+            logger.warning(
+                "lcm-logger did not finish flushing within %.1fs. Killing subprocess...",
+                RECORDING_STOP_TIMEOUT_SECONDS,
+            )
             self.process.kill()
             self.process.wait()
-            error = "lcm-logger did not stop cleanly and was killed; the log may be incomplete."
+            error = (
+                f"lcm-logger did not finish flushing within {RECORDING_STOP_TIMEOUT_SECONDS:g}s "
+                "and was killed; the log may be incomplete."
+            )
         except Exception as exc:
             error = f"Error stopping lcm-logger: {exc}"
         finally:

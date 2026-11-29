@@ -285,7 +285,7 @@ def test_video_negotiation_interrupted_by_viewer_or_runtime_releases_peer(interr
     asyncio.run(run())
 
 
-def test_quest_camera_signaling_delivers_both_views_and_releases_on_disconnect():
+def test_quest_camera_signaling_delivers_both_views_and_releases_on_disconnect():  # noqa: PLR0915
     async def run():
         backend = MagicMock()
         backend.quest_input = QuestInputState(0.3)
@@ -331,9 +331,13 @@ def test_quest_camera_signaling_delivers_both_views_and_releases_on_disconnect()
                             frame = await asyncio.wait_for(track.recv(), 5)
                             # A stopped source visibly reports unavailable, never a frozen image.
                             assert frame.to_ndarray(format="rgb24").max() > 0
-                        assert videos[0]["rotation"] == pytest.approx([-np.pi / 6, 0, 0])
+                        assert videos[0]["fixed"] is False  # Anchored after the first XR pose.
+                        assert videos[0]["matrix"] is None  # Preserve stock HUD aspect and height.
+                        assert videos[0]["quaternion"] == pytest.approx(
+                            [np.sin(-np.pi / 12), 0, 0, np.cos(np.pi / 12)]
+                        )
                         assert videos[0]["position"] == pytest.approx(
-                            [0, -0.75, 1.5 * (1 - np.cos(np.pi / 6))]
+                            [0, -0.75, -1.5 * np.cos(np.pi / 6)]
                         )
                         assert len(backend.stream_telemetry.snapshot()) == len(videos)
                         async with client.post(

@@ -1,10 +1,34 @@
+import io
+import json
 import threading
 import time
 from contextlib import closing
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
+
+import pytest
 
 from humanoid.api.clients.recording import RecordingClient
+from humanoid.api.clients.robot import RobotClient
+from humanoid.config.api import API_REQUEST_TIMEOUT_SECONDS
+from humanoid.config.recording import RECORDING_STOP_TIMEOUT_SECONDS
 from humanoid.types.recording import RecordingState, RecordingStatus
+
+
+@pytest.mark.parametrize("method", ["recording_status", "toggle_recording"])
+def test_recording_http_deadline_allows_logger_flush(monkeypatch, method):
+    opener = MagicMock()
+    opener.open.return_value.__enter__.return_value = io.BytesIO(
+        json.dumps(
+            {"status": {"timestamp": 0, "state": "stopped", "file_name": None, "error": None}}
+        ).encode()
+    )
+    monkeypatch.setattr("humanoid.api.clients.robot.build_opener", lambda *args: opener)
+    client = RobotClient()
+    assert getattr(client, method)().state is RecordingState.STOPPED
+    assert opener.open.call_args.kwargs["timeout"] > RECORDING_STOP_TIMEOUT_SECONDS
+    opener.open.return_value.__enter__.return_value = io.BytesIO(b"{}")
+    client._request("/health")
+    assert opener.open.call_args.kwargs["timeout"] == API_REQUEST_TIMEOUT_SECONDS
 
 
 def wait_until(predicate):

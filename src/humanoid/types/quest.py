@@ -9,10 +9,12 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from humanoid.types.camera import CameraImage
+from humanoid.types.camera_rendering import CameraGhost
 from humanoid.types.streaming import StreamAnswer, StreamMetrics, StreamOffer, VideoSource
 from humanoid.types.teleop import QuestInputSnapshot
 
 Axis = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
+MAX_PANEL_DISTANCE = 10.0
 
 
 class QuestRoute(StrEnum):
@@ -33,6 +35,7 @@ class QuestCameraSources:
 
     generation: int
     sources: Mapping[str, Callable[[], CameraImage | None]]
+    ghost_geometry: Callable[[CameraImage], CameraGhost | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,58 @@ class QuestConfig:
     base_down_degrees: float
     wrist_fraction: float
     wrist_margin: float
+    panel_distance: float
+    panel_update_seconds: float
+    panel_deadzone: float
+
+
+def validate_quest_pose(values: list[float]) -> list[float]:
+    pose = np.array(values).reshape(4, 4, order="F")
+    rotation = pose[:3, :3]
+    if not (
+        np.isfinite(pose).all()
+        and np.allclose(pose[3], [0, 0, 0, 1], atol=1e-4)
+        and np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-3)
+        and np.isclose(np.linalg.det(rotation), 1, atol=1e-3)
+    ):
+        raise ValueError("Quest pose must be a rigid transform")
+    return values
+
+
+class QuestPanelPreferences(BaseModel):
+    """Relative layout is portable between XR origins; world poses are not persisted."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    follow_head: StrictBool = False
+    scale: float = Field(default=1, ge=0.3, le=4)
+    show_ghost: StrictBool = False
+    relative_pose: list[float] | None = Field(default=None, min_length=16, max_length=16)
+
+    @field_validator("relative_pose")
+    @classmethod
+    def rigid_pose(cls, values: list[float] | None) -> list[float] | None:
+        if values is not None:
+            validate_quest_pose(values)
+            if np.linalg.norm(np.array(values)[12:15]) > MAX_PANEL_DISTANCE:
+                raise ValueError("Panel must be within ten metres of the viewer")
+        return values
+
+
+class QuestLayoutControl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["layout"]
+    arranging: StrictBool
+    recenter: StrictBool = False
+    preferences: QuestPanelPreferences
+
+
+class QuestPanelProperties(TypedDict):
+    height: float
+    fixed: bool
+    matrix: list[float] | None
+    position: list[float]
+    quaternion: list[float]
+    distanceToCamera: float
 
 
 class ControllerState(BaseModel):
@@ -80,19 +135,17 @@ class ControllerFrame(BaseModel):
     @field_validator("left", "right")
     @classmethod
     def rigid_pose(cls, values: list[float]) -> list[float]:
-        pose = np.array(values).reshape(4, 4, order="F")
-        rotation = pose[:3, :3]
-        if not (
-            np.allclose(pose[3], [0, 0, 0, 1], atol=1e-4)
-            and np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-3)
-            and np.isclose(np.linalg.det(rotation), 1, atol=1e-3)
-        ):
-            raise ValueError("Controller pose must be a rigid transform")
-        return values
+        return validate_quest_pose(values)
 
     @property
     def engaged(self) -> bool:
         return self.leftState.squeeze or self.rightState.squeeze
+
+    @property
+    def face_buttons_released(self) -> bool:
+        return not any(
+            state.aButton or state.bButton for state in (self.leftState, self.rightState)
+        )
 
 
 class QuestSnapshot(BaseModel):
@@ -143,6 +196,16 @@ class QuestGuard(BaseModel):
     client_ms: float = Field(gt=0)
     nonce: str | None = None
     frame_ms: float | None = None
+    viewer_pose: list[float] | None = Field(default=None, min_length=16, max_length=16)
+    pointer_pose: list[float] | None = Field(default=None, min_length=16, max_length=16)
+    dragging: StrictBool = False
+    resize: Axis = 0
+    distance: Axis = 0
+
+    @field_validator("viewer_pose", "pointer_pose")
+    @classmethod
+    def rigid_pose(cls, values: list[float] | None) -> list[float] | None:
+        return validate_quest_pose(values) if values is not None else None
 
 
 class QuestVideoOffer(BaseModel):
@@ -168,6 +231,7 @@ class QuestViewerStatus(TypedDict):
     tracking: bool
     engaged: bool
     video: int
+    arranging: bool
 
 
 class QuestVideoAnswer(TypedDict):

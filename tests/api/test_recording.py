@@ -1,6 +1,7 @@
 import json
 import signal
 import subprocess
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from humanoid.api.services.recording import RecordingService
-from humanoid.config.recording import LCM_LOGGER_COMMAND
+from humanoid.config.recording import LCM_LOGGER_COMMAND, RECORDING_STOP_TIMEOUT_SECONDS
 from humanoid.config.robot.panda import PANDA_CONFIG
 from humanoid.constants import DEFAULT_LCM_URL
 from humanoid.recording import RECORDING_MANIFEST_FILENAME
@@ -74,7 +75,10 @@ def test_nonzero_or_forced_exit_preserves_failure(recorder, exit_code):
     service, popen = recorder
     started = service.start()
     if exit_code == -signal.SIGKILL:
-        popen.return_value.wait.side_effect = [subprocess.TimeoutExpired("recorder", 2), -9]
+        popen.return_value.wait.side_effect = [
+            subprocess.TimeoutExpired("recorder", RECORDING_STOP_TIMEOUT_SECONDS),
+            -9,
+        ]
     else:
         popen.return_value.wait.return_value = exit_code
     stopped = service.stop()
@@ -82,6 +86,59 @@ def test_nonzero_or_forced_exit_preserves_failure(recorder, exit_code):
     assert stopped.file_name == started.file_name
     assert stopped.error
     assert service.stop() == stopped
+
+
+@pytest.mark.parametrize("expires", [False, True])
+def test_logger_can_flush_beyond_two_seconds_but_still_has_a_deadline(
+    tmp_path, monkeypatch, expires
+):
+    completed = tmp_path / "flush-complete"
+    # A real subprocess receives SIGINT, drains slowly, then confirms its writes.
+    # The former two-second deadline killed it before that confirmation.
+    script = """
+import signal
+import sys
+import time
+from pathlib import Path
+
+stopping = False
+def stop(signum, frame):
+    global stopping
+    stopping = True
+signal.signal(signal.SIGINT, stop)
+print('ready', flush=True)
+while not stopping:
+    time.sleep(0.01)
+time.sleep(3)
+Path(sys.argv[1]).write_text('flushed')
+"""
+    if expires:
+        monkeypatch.setattr("humanoid.api.services.recording.RECORDING_STOP_TIMEOUT_SECONDS", 0.05)
+    process = subprocess.Popen(
+        [sys.executable, "-u", "-c", script, str(completed)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "ready"
+        with (
+            patch("humanoid.api.services.recording.subprocess.Popen", return_value=process),
+            closing(RecordingService(tmp_path, robot_config=PANDA_CONFIG)) as service,
+        ):
+            started = service.start()
+            stopped = service.stop()
+            assert stopped.file_name == started.file_name
+            assert stopped.state is (RecordingState.FAILED if expires else RecordingState.STOPPED)
+            assert process.returncode == (-signal.SIGKILL if expires else 0)
+            assert completed.exists() is not expires
+            assert service.stop() == stopped
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def test_crash_is_detected_without_status_polling(recorder):

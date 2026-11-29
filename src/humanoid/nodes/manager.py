@@ -102,6 +102,7 @@ class NodeManager:
                 self._start_nodes(group, definition.nodes_for_runtime(self.runtime))
             except Exception as exc:
                 message = f"Could not start {definition.display_name}: {exc}"
+                logger.exception(message)
                 group.failure_exit_code = 1
                 group.last_output = message
                 group.stop_event.set()
@@ -257,6 +258,8 @@ class NodeManager:
             group.stop_event.set()
             if group.shutdown_started:
                 return
+            if failure is not None:
+                logger.error("%s: %s", name.value, failure[1])
             group.shutdown_started = True
             processes = list(group.processes)
             startup_thread = group.startup_thread
@@ -367,7 +370,12 @@ class NodeManager:
         siblings_running = any(process.is_alive() for process in group.processes)
         startup_running = group.startup_thread is not None and group.startup_thread.is_alive()
         if not siblings_running and not startup_running:
-            return None
+            failed_process = next(
+                (process for process in group.processes if process.exitcode not in {None, 0}),
+                None,
+            )
+            if failed_process is None:
+                return None
 
         exit_code = failed_process.exitcode or 1
         message = f"{failed_process.name} exited unexpectedly with code {failed_process.exitcode}"

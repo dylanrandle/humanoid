@@ -30,4 +30,7 @@ def get_quest_config(public_host: str | None = None) -> QuestConfig:
         base_down_degrees=30,
         wrist_fraction=0.3,
         wrist_margin=0.03,
+        panel_distance=1.5,
+        panel_update_seconds=1 / 30,
+        panel_deadzone=0.2,
     )

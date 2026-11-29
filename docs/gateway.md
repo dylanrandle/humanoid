@@ -75,8 +75,10 @@ there, so the headset continues to trust the same authority.
 
 Deployment enables `humanoid.service` and `humanoid-gateway.service` at boot and
 restarts both on updates while preserving the certificate authority. These are
-system services; user lingering is unnecessary. The backend starts with robot
-motion stopped. See [Operating the robot](operation.md) for dashboard controls.
+system services. [Deployment](deployment.md#deploy-the-stack) also enables user
+lingering to preserve the backend's multiprocessing resources across SSH logouts.
+The backend starts with robot motion stopped. See [Operating the robot](operation.md)
+for dashboard controls.
 
 SSH into Triskel to inspect or restart the gateway:
 

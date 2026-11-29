@@ -15,8 +15,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from pydantic import TypeAdapter
 
 from humanoid.api.serialization import decode_frames, decode_state
-from humanoid.config.api import get_api_endpoint
+from humanoid.config.api import API_REQUEST_TIMEOUT_SECONDS, get_api_endpoint
 from humanoid.config.motion import DEFAULT_MOTION_TIMEOUT_SECONDS
+from humanoid.config.recording import RECORDING_REQUEST_TIMEOUT_SECONDS
 from humanoid.types.api import ApiEndpoint, ApiKey, ApiRoute
 from humanoid.types.camera import CameraView, DepthView
 from humanoid.types.motion import ControlOperation, MotionResult, MotionState
@@ -42,7 +43,13 @@ class RobotClient:
         self._command_lock = threading.Lock()
         self._current_id: str | None = None
 
-    def _request(self, path: str, payload: dict | None = None) -> dict:
+    def _request(
+        self,
+        path: str,
+        payload: dict | None = None,
+        *,
+        timeout: float = API_REQUEST_TIMEOUT_SECONDS,
+    ) -> dict:
         if path.startswith(ApiRoute.MOTIONS + "/"):
             if payload is None:
                 path += "?" + urlencode({"motion_session_id": self.motion_session_id})
@@ -56,7 +63,7 @@ class RobotClient:
         )
         try:
             opener = build_opener(_NoRedirect, ProxyHandler({}))
-            with opener.open(request, timeout=3) as response:
+            with opener.open(request, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as error:
             detail = json.loads(error.read()).get("error", "Control request failed.")
@@ -68,12 +75,14 @@ class RobotClient:
 
     def recording_status(self) -> RecordingStatus:
         return TypeAdapter(RecordingStatus).validate_python(
-            self._request(ApiRoute.RECORDINGS)["status"]
+            self._request(ApiRoute.RECORDINGS, timeout=RECORDING_REQUEST_TIMEOUT_SECONDS)["status"]
         )
 
     def toggle_recording(self) -> RecordingStatus:
         return TypeAdapter(RecordingStatus).validate_python(
-            self._request(ApiRoute.RECORDING_TOGGLE, {})["status"]
+            self._request(ApiRoute.RECORDING_TOGGLE, {}, timeout=RECORDING_REQUEST_TIMEOUT_SECONDS)[
+                "status"
+            ]
         )
 
     def wait_until_ready(self, timeout: float = 30.0) -> None:

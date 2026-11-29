@@ -19,7 +19,7 @@ The viewer includes offline assets for the
 [Quest 3 Touch Plus controllers](hardware/quest.md#controller-assets).
 
 1. Choose runtime, robot, and scene, then start the stack and Quest input.
-2. Open the headset's connection page, choose **Open Vuer**, and enter VR or passthrough.
+2. Open the headset's connection page, choose **Open Vuer**, and enter passthrough.
 3. Release both grips, select Quest mode, then hold a grip to control.
 4. Close the viewer before switching hosts. Stop input and stack when finished.
 
@@ -30,6 +30,9 @@ releasing both grips before control resumes. Physical controllers are required.
 
 On Triskel, the viewer combines a large base-camera view with a wrist inset at its top-right.
 Other robots use their [configured camera order](hardware/quest.md#architecture).
+See [Passthrough workspace](hardware/quest.md#passthrough-workspace) for moving the
+camera panel and opening the dashboard separately, and
+[Command ghost](hardware/quest.md#command-ghost) for the latest-target overlay.
 Unavailable sources show a label; calibrated observations remain unchanged.
 [Quest configuration](../src/humanoid/config/quest.py) defines `base_height` for
 panel size, `base_down_degrees` for placement below forward gaze, `wrist_fraction`
@@ -47,7 +50,9 @@ Host telemetry covers all processes on the backend machine, even with the stack 
 Use the LCM subsection to check observed publish rates and time since the last message,
 including camera and custom channels. Quiet channels show zero Hz and an idle status;
 event channels do not need to publish continuously. Application logs appear below the
-health panel. See the [LCM rate monitor](../src/humanoid/telemetry/lcm.py) for measurement
+health panel, including worker startup tracebacks and unexpected process exits.
+The console captures stderr into the persistent log as well as the terminal or
+systemd journal. See the [LCM rate monitor](../src/humanoid/telemetry/lcm.py) for measurement
 and configuration details.
 
 ## Live 3D viewer
@@ -81,6 +86,13 @@ and [Networking](networking.md#camera-streaming) for remote video requirements.
 Use the console to record or replay LCM sessions. Each recording is a bundle under
 `logs/recordings/<timestamp>/` containing the LCM log and robot configuration manifest.
 The console reflects confirmed recorder state, including controller-triggered recording.
+
+Stopping waits for queued writes to finish before confirming the recording is stopped.
+`RECORDING_STOP_TIMEOUT_SECONDS` in the
+[recorder configuration](../src/humanoid/config/recording.py) controls this flush deadline;
+recording requests allow additional time for the response. If the logger still exceeds
+the deadline, it is killed and the recording is marked failed because its tail may be
+incomplete.
 
 Stop other stacks or standalone drivers before replaying on the shared LCM network.
 The viewer can follow replay just as it follows a live stack.

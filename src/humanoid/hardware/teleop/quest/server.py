@@ -38,22 +38,27 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    async def _landing(request: web.Request) -> web.Response:
+    def _dashboard_url(request: web.Request) -> str:
         # Read the endpoint after startup, once the dashboard's bound port is known.
         port = urlsplit(get_api_endpoint().url).port or Port.API
-        dashboard = (
+        return (
             f"https://{config.public_host}:{Port.DASHBOARD_GATEWAY}"
             if _is_public_request(request, config)
             else f"http://{request.url.host}:{port}"
         )
+
+    async def _landing(request: web.Request) -> web.Response:
+        dashboard = _dashboard_url(request)
         html = (QUEST_ASSETS_ROOT / "index.html").read_text()
         html = html.replace('id="dashboard" href="/"', f'id="dashboard" href="{escape(dashboard)}"')
         return web.Response(text=html, content_type="text/html")
 
-    async def _client(_request: web.Request) -> web.Response:
+    async def _client(request: web.Request) -> web.Response:
         html = (VUER_CLIENT / "index.html").read_text()
         html = html.replace(
-            "<head>", f'<head><script src="{QuestRoute.QUEST_ASSETS}/guard.js"></script>'
+            "<head>",
+            f'<head><meta name="quest-dashboard" content="{escape(_dashboard_url(request))}">'
+            f'<script src="{QuestRoute.QUEST_ASSETS}/guard.js"></script>',
         )
         return web.Response(text=html, content_type="text/html")
 

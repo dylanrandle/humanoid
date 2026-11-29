@@ -301,6 +301,10 @@ sysctl -p /etc/sysctl.d/90-humanoid-lcm.conf
 install -m 0644 "$STAGING_DIR/humanoid.service" /etc/systemd/system/humanoid.service
 install -m 0644 "$STAGING_DIR/humanoid-gateway.service" /etc/systemd/system/humanoid-gateway.service
 systemctl daemon-reload
+SERVICE_USER="$(systemctl show humanoid.service --property=User --value)"
+test -n "$SERVICE_USER"
+# Keep logind from deleting the backend's multiprocessing semaphores on SSH logout.
+loginctl enable-linger "$SERVICE_USER"
 systemctl enable humanoid.service humanoid-gateway.service avahi-daemon
 systemctl start avahi-daemon
 systemctl restart humanoid.service humanoid-gateway.service

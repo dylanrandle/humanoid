@@ -15,9 +15,10 @@ from humanoid.config.logs import (
     LOG_INITIAL_TAIL_BYTES,
     LOG_MAX_BYTES,
     LOG_RETAINED_ENTRIES,
+    LOG_STDERR_MAX_LINE_BYTES,
 )
 from humanoid.config.process import PROCESS_START_METHOD
-from humanoid.logger import create_log_formatter
+from humanoid.logger import StderrCapture, create_log_formatter
 from humanoid.types.logs import LogEntry, LogSnapshot
 
 
@@ -124,6 +125,24 @@ class LogService:
         )
         self._listener.start()
         self._closed = False
+        self._stderr: StderrCapture | None = None
+
+    def capture_stderr(self) -> None:
+        """Capture process stderr, inherited even before spawned workers unpickle.
+
+        Opt in only in the console entry point: descriptor redirection is global
+        to this process, not appropriate for embedded/concurrent backend instances.
+        """
+        if self._stderr is None:
+            self._stderr = StderrCapture(
+                self._emit_stderr, max_line_bytes=LOG_STDERR_MAX_LINE_BYTES
+            )
+
+    def _emit_stderr(self, message: str) -> None:
+        record = logging.LogRecord("humanoid.stderr", logging.ERROR, "stderr", 0, message, (), None)
+        # Do not route back through root handlers, which may themselves use stderr.
+        for handler in (self._file_handler, self._buffer):
+            handler.handle(record)
 
     def snapshot(self, after: int | None = None) -> LogSnapshot:
         return self._buffer.snapshot(after)
@@ -132,6 +151,8 @@ class LogService:
         if self._closed:
             return
         self._closed = True
+        if self._stderr is not None:
+            self._stderr.close()
         self._listener.stop()
         self.queue.close()
         self.queue.join_thread()

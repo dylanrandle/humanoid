@@ -33,7 +33,7 @@ or in the standard Mac Android SDK directory. In another terminal:
 ```
 
 Open `http://localhost:8012/connect` in the Quest browser, choose **Open Vuer**, and
-enter VR. The helper forwards both Vuer and the dashboard, prints their headset
+enter passthrough. The helper forwards both Vuer and the dashboard, prints their headset
 URLs, and exits while the mappings remain active. It selects the USB device using
 `adb -d`; connect only one USB Android device. Rerun it after reconnecting the cable.
 
@@ -60,6 +60,85 @@ Keep the Quest and Mac on the same Wi-Fi network for camera feeds while using US
 for controller transport. ADB reverse carries the page and signaling; it does not
 carry the UDP video. No Mac HTTPS gateway is needed. See
 [Networking](../networking.md#camera-streaming) for the media path.
+
+## Passthrough workspace
+
+Choose **Pass-through** to enter the viewer; the redundant Virtual Reality button
+is hidden. There is no automatic fallback to opaque VR. The camera panel starts
+in front of you, angled downward, and stays in the room as you look around.
+The main camera and top-right inset move together as one video panel.
+
+Click the **right thumbstick** to enter Arrange. Robot input pauses on the server,
+and instructions appear over the camera image. Hold the **right trigger** while
+moving or rotating that controller to reposition the panel. Move the **right
+stick horizontally** to resize it, or **vertically** to change distance. Click the
+**left stick** to recenter. While arranging, **X** toggles the command ghost and
+**Y** switches between room placement and head-follow; switching off follow fixes
+the panel at its current room pose. Click the right stick again
+to finish, release both grips and all face buttons, then deliberately engage a
+grip to resume teleop. A button held from Arrange cannot become a homing,
+recording, or gripper action when teleop resumes.
+Outside Arrange, the existing teleoperation button mappings apply.
+
+The viewer also exposes Arrange, Recenter, Follow head, and ghost buttons before
+entering XR. Size, follow mode, ghost visibility, and relative placement are saved
+in browser-local storage. Room coordinates last only for the current XR session;
+a new session restores the layout relative to your head. A reference-space reset
+pauses input and recenters the panel. Visibility or tracking loss still interrupts
+input and requires neutral rearming.
+
+Use **Open dashboard window** on the connection page before entering passthrough
+to open the full operator dashboard separately. In the Mac USB setup, its address
+is `http://localhost:8765` with the default dashboard port. If you are already in
+immersive mode, exit it first to access the page's links. The viewer has the same link;
+opening it pauses robot input. Use the Quest system's window controls to position
+that browser window; if Browser opens a tab, move it into a separate window using
+the browser's window controls. The camera panel is a Vuer XR panel, not an OS browser window.
+In the tested Quest 3 USB workflow, entering immersive passthrough hides the
+separate dashboard window. Exit immersive mode to use the dashboard. The current
+implementation therefore does not provide simultaneous dashboard visibility
+inside Vuer; it does not embed an iframe or provide an XR-native operator panel.
+
+## Command ghost
+
+Enable **Show command ghost** in the viewer, or press X while arranging. The
+overlay shows only translucent convex outlines of the gripper fingers at the
+latest commanded pose and opening. The optional `RobotConfig.gripper.ghost`
+configuration selects visual geometry by mesh filename through `meshes`.
+The robot model supplies each mesh's frame and placement, including mimic-driven
+fingers. A missing config or empty `meshes` disables the camera ghost;
+Panda and SO-101 leave it unset.
+Triskel selects only the two Fin Ray finger meshes, omitting their mounting
+brackets as well as the palm, drive gear, wrist camera, and orientation axes.
+Meshes use convex silhouettes without depth occlusion.
+The overlay is initially off while headset alignment and
+performance are being validated.
+
+Each video render uses the latest routed robot tool command and commanded gripper
+opening, even if the camera image has not advanced. The target stays until a newer
+command arrives or the robot/runtime changes. The camera's optical pose comes
+from measured feedback near the image's host receipt time; mobile command frames
+use the latest measured base pose. Receipt-time matching approximates capture
+alignment and does not synchronize the camera's device clock.
+
+The image reports command and image ages separately. The ghost still incurs video
+encoding and transport delay. Missing or stale feedback, an unknown optical frame,
+or unsupported calibration produces an unavailable label instead of a target.
+Undistorted RGB calibration and the standard, modified, and inverse Brown-Conrady
+models reported by RealSense cameras are supported. Raw images,
+calibration, observations, and recordings are unchanged. Overlays are rendered
+before the inset is composed, so each camera uses its own calibration.
+
+Factory camera calibration supplies image intrinsics and distortion, while the
+robot model supplies the mounted camera poses. The current Triskel mount transforms
+come from the URDF and have not been calibrated on the assembled robot. A stationary
+offset can therefore reflect mount or kinematic error as well as a difference between
+commanded and measured gripper pose; the command ghost is not an alignment measurement.
+
+The [rendering configuration](../../src/humanoid/config/camera_rendering.py)
+controls feedback age, image/state matching tolerance, history size, and ghost
+appearance. The [Quest configuration](../../src/humanoid/config/quest.py) controls
+initial panel placement, size, arrangement update rate, and stick deadzone.
 
 ## Stop the session
 
@@ -92,6 +171,8 @@ assets, and adapts HTTP, WebSocket, and video-signaling requests. Each applicati
 owns a session and closes it during shutdown.
 [QuestSession](../../src/humanoid/hardware/teleop/quest/session.py) owns the active
 viewer connection, controller protocol, scene updates, and video-peer lifecycle.
+Its [panel state](../../src/humanoid/hardware/teleop/quest/panel.py) owns placement
+and arrangement gestures; transform updates retain the existing WebRTC peer.
 It reserves ownership before the WebSocket upgrade and releases it on failed
 handshakes or disconnects. The
 [input state](../../src/humanoid/hardware/teleop/quest/input.py) separately owns freshness
@@ -116,8 +197,13 @@ waiting on HTTP and converts them into robot targets; the
 [node](../../src/humanoid/nodes/policy/teleop/quest.py) runs the policy and publishes
 its actions through the realtime environment.
 
-The [camera rendering utility](../../src/humanoid/utils/camera_rendering.py)
-combines a primary image and an inset. The Quest session uses the robot's camera
+The backend's [camera ghost service](../../src/humanoid/api/services/camera_ghost.py)
+owns command/feedback subscriptions, bounded state history, and robot kinematics.
+It supplies typed optical-space geometry through the camera capability and closes
+on runtime reset. The
+[camera rendering utility](../../src/humanoid/utils/camera_rendering.py) draws that
+geometry without subscriptions and combines a primary image and an inset.
+The Quest session uses the robot's camera
 configuration order, filtered to cameras supported by the selected runtime: the
 first camera fills the main view and the second supplies the inset. A single camera
 fills the view without an inset; additional cameras are not shown in this layout.

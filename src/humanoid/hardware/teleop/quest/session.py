@@ -2,23 +2,27 @@
 
 import asyncio
 import contextlib
-import math
+import json
 import secrets
 import time
 from collections.abc import AsyncIterator
 
 import msgpack
+import pinocchio as pin
 from aiohttp import WSMsgType, web
-from vuer.events import Set, Upsert
+from vuer.events import Set, Update, Upsert
 from vuer.schemas import Element, MotionControllers, Scene, WebRTCVideoPlane
 
 from humanoid.config.camera import CAMERA_DISPLAY_CONFIG
 from humanoid.hardware.teleop.quest.input import QuestInputState
+from humanoid.hardware.teleop.quest.panel import QuestPanel
 from humanoid.types.api import ServiceConflict
 from humanoid.types.quest import (
     QuestClockChallenge,
     QuestConfig,
     QuestGuard,
+    QuestLayoutControl,
+    QuestPanelProperties,
     QuestRoute,
     QuestStatus,
     QuestVideoAnswer,
@@ -28,7 +32,11 @@ from humanoid.types.quest import (
     VuerControllerEvent,
 )
 from humanoid.types.streaming import DisplayFrame, StreamOffer
-from humanoid.utils.camera_rendering import compose_camera_views
+from humanoid.utils.camera_rendering import (
+    annotate_camera_view,
+    compose_camera_views,
+    render_camera_ghost,
+)
 
 
 class QuestSession:
@@ -43,6 +51,8 @@ class QuestSession:
         self._streams: dict[str, str] = {}
         self._generation = -1
         self._video_generation = ""
+        self.panel = QuestPanel(config)
+        self._panel_updated = 0.0
 
     @property
     def connected(self) -> bool:
@@ -61,10 +71,6 @@ class QuestSession:
         primary = next(iter(self.video.cameras().sources), None)
         if primary is None:
             return []
-        pitch = -math.radians(self.config.base_down_degrees)
-        distance = 1.5
-        # Vuer offsets the panel from [0, 0, -distance] in viewer coordinates.
-        position = [0, distance * math.sin(pitch), distance * (1 - math.cos(pitch))]
         return [
             WebRTCVideoPlane(
                 key="camera-composite",
@@ -73,12 +79,56 @@ class QuestSession:
                 iceServer=None,
                 webRTCOptions={"iceServers": []},
                 aspect=4 / 3,
-                height=self.config.base_height,
-                rotation=[pitch, 0, 0],
-                distanceToCamera=distance,
-                position=position,
+                **self._panel_properties(),
             )
         ]
+
+    def _panel_properties(self) -> QuestPanelProperties:
+        fixed = self.panel.pose is not None and not self.panel.preferences.follow_head
+        relative = self.panel.relative_pose()
+        return {
+            "height": self.config.base_height * self.panel.preferences.scale,
+            "fixed": fixed,
+            # Stock HUDPlane's non-fixed matrix path overwrites its aspect/height scale.
+            # Use separate pose properties for head-follow, and a matrix only when fixed.
+            "matrix": self.panel.matrix() if fixed else None,
+            "position": relative[:3, 3].tolist(),
+            "quaternion": pin.Quaternion(relative[:3, :3]).coeffs().tolist(),
+            "distanceToCamera": 0,
+        }
+
+    async def _update_panel(self, socket: web.WebSocketResponse) -> None:
+        event = Update(WebRTCVideoPlane(key="camera-composite", **self._panel_properties()))
+        await socket.send_bytes(msgpack.packb(event.serialize(), use_bin_type=True))
+
+    async def _layout(self, socket: web.WebSocketResponse, control: QuestLayoutControl) -> None:
+        # Changing UI modes always drops accepted input and its rearm latch.
+        self.input_state.clear()
+        self.panel.release()
+        if self.panel.viewer is not None:
+            self.panel.remember()
+            # Save the actual placement/scale reached through XR gestures.
+            control.preferences.relative_pose = self.panel.preferences.relative_pose
+            control.preferences.scale = self.panel.preferences.scale
+        self.panel.preferences = control.preferences
+        self.panel.arranging = control.arranging
+        if control.recenter:
+            self.panel.preferences.relative_pose = None
+            self.panel.reset()
+        # Preserve the current world pose when leaving head-follow. Resetting it
+        # sends another HUD/follow update until a valid tracking frame arrives.
+        # Entering follow uses the relative pose saved above at the same location.
+        await self._update_panel(socket)
+        await self._preferences(socket)
+
+    async def _preferences(self, socket: web.WebSocketResponse) -> None:
+        await socket.send_json(
+            {
+                "kind": "preferences",
+                "arranging": self.panel.arranging,
+                "preferences": self.panel.preferences.model_dump(),
+            }
+        )
 
     async def offer(
         self, owner: str, camera: str, video_generation: str | None, payload: QuestVideoOffer
@@ -96,14 +146,36 @@ class QuestSession:
         secondary = names[1] if len(names) > 1 else None
 
         def source() -> DisplayFrame | None:
-            return compose_camera_views(
-                sources[camera](),
-                sources[secondary]() if secondary is not None else None,
+            frames = [sources[name]() for name in names]
+            rendered = [
+                render_camera_ghost(
+                    frame,
+                    cameras.ghost_geometry(frame) if cameras.ghost_geometry else None,
+                    now=time.perf_counter(),
+                )
+                if frame is not None and self.panel.preferences.show_ghost
+                else frame
+                for frame in frames
+            ]
+            composite = compose_camera_views(
+                rendered[0],
+                rendered[1] if secondary is not None else None,
                 inset_fraction=self.config.wrist_fraction,
                 inset_margin=self.config.wrist_margin,
                 labels=(camera.upper(), secondary.upper() if secondary is not None else ""),
                 include_inset=secondary is not None,
             )
+            if composite is not None and self.panel.arranging:
+                return annotate_camera_view(
+                    composite,
+                    (
+                        "ARRANGE - ROBOT INPUT PAUSED",
+                        "R trigger: move/rotate | R stick: size/distance",
+                        "L click: recenter | X: ghost | Y: follow/place",
+                        "R click: finish; release grips + A/B/X/Y",
+                    ),
+                )
+            return composite
 
         offer = StreamOffer(
             camera=camera,
@@ -143,6 +215,7 @@ class QuestSession:
         if self.connected:
             raise ServiceConflict("Another Quest session is connected; close its tab first")
         self._owner, self._socket = secrets.token_urlsafe(24), socket
+        self.panel = QuestPanel(self.config)
         self.input_state.clear()
         try:
             yield
@@ -173,7 +246,9 @@ class QuestSession:
         await socket.send_bytes(msgpack.packb(Set(scene).serialize(), use_bin_type=True))
         await self._receive(socket, owner)
 
-    async def _receive(self, socket: web.WebSocketResponse, owner: str) -> None:
+    async def _receive(  # noqa: PLR0912 - dispatch validated clock, layout and controller messages
+        self, socket: web.WebSocketResponse, owner: str
+    ) -> None:
         nonce = secrets.token_hex(16)
         sent = time.monotonic()
         await socket.send_json(QuestClockChallenge(kind="clock", nonce=nonce))
@@ -184,6 +259,12 @@ class QuestSession:
             async for message in socket:
                 try:
                     if message.type is WSMsgType.TEXT:
+                        raw = json.loads(message.data)
+                        if isinstance(raw, dict) and raw.get("kind") == "layout":
+                            control = QuestLayoutControl.model_validate(raw)
+                            await self._layout(socket, control)
+                            guard_capture = None
+                            continue
                         guard = QuestGuard.model_validate_json(message.data)
                         if guard.kind == "clock" and guard.nonce == nonce and offset is None:
                             if time.monotonic() - sent > self.config.input_timeout:
@@ -192,6 +273,15 @@ class QuestSession:
                             offset = sent - guard.client_ms / 1000
                         elif guard.kind == "frame" and offset is not None and guard.frame_ms:
                             guard_capture = guard.frame_ms / 1000 + offset
+                            now = time.monotonic()
+                            if (
+                                0 <= now - guard_capture <= self.config.input_timeout
+                                and now - self._panel_updated >= self.config.panel_update_seconds
+                            ):
+                                dt = min(now - self._panel_updated, 0.1)
+                                self._panel_updated = now
+                                if self.panel.update(guard, dt):
+                                    await self._update_panel(socket)
                     elif message.type is WSMsgType.BINARY:
                         payload = msgpack.unpackb(message.data, raw=False)
                         if (
@@ -200,7 +290,7 @@ class QuestSession:
                         ):
                             continue
                         event = VuerControllerEvent.model_validate(payload)
-                        if offset is None or guard_capture is None:
+                        if self.panel.arranging or offset is None or guard_capture is None:
                             self.input_state.clear()
                             continue
                         self.input_state.update(
@@ -208,6 +298,7 @@ class QuestSession:
                         )
                 except (ValueError, TypeError, msgpack.UnpackException):
                     self.input_state.clear()
+                    guard_capture = None
         finally:
             maintenance.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -257,8 +348,11 @@ class QuestSession:
                     tracking=snapshot.frame is not None,
                     engaged=snapshot.frame.engaged if snapshot.frame else False,
                     video=len(live),
+                    arranging=self.panel.arranging,
                 )
             )
+            if self.panel.arranging:
+                await self._preferences(socket)
 
     async def close(self) -> None:
         if self._socket is not None:

@@ -399,7 +399,7 @@ def test_stopping_stack_cancels_deferred_startup(monkeypatch, send_signal):
         ]
 
 
-def test_partial_group_failure_stops_siblings_and_reports_failure(monkeypatch):
+def test_partial_group_failure_stops_siblings_and_reports_failure(monkeypatch, caplog):
     expected_exit_code = 7
     processes: list[MagicMock] = []
     context = _fake_context(processes)
@@ -419,10 +419,25 @@ def test_partial_group_failure_stops_siblings_and_reports_failure(monkeypatch):
 
     assert status.running is False
     assert status.exit_code == expected_exit_code
+    assert f"exited unexpectedly with code {expected_exit_code}" in caplog.text
     assert status.last_output == (
         f"{failed_process.name} exited unexpectedly with code {expected_exit_code}"
     )
     stop_processes.assert_called_once_with(processes)
+
+
+def test_failed_single_worker_logs_once_even_without_running_siblings(monkeypatch, caplog):
+    processes: list[MagicMock] = []
+    _use_process_context(monkeypatch, _fake_context(processes))
+    manager = NodeManager()
+    manager.start(ProcessName.KEYBOARD)
+    processes[0].is_alive.return_value = False
+    processes[0].exitcode = 1
+    for _ in range(2):
+        status = manager.status()[ProcessName.KEYBOARD]
+        assert not status.running
+        assert status.exit_code == 1
+    assert caplog.text.count("KeyboardTeleopNode exited unexpectedly with code 1") == 1
 
 
 def test_stop_processes_interrupts_then_escalates_stragglers(monkeypatch, send_signal):

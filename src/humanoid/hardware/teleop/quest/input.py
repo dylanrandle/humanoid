@@ -29,6 +29,11 @@ class QuestInputState:
                 return
             if previous is None or now - previous > self.timeout:
                 self._armed = False
+            # UI gestures reuse X/Y. Never carry a held homing/recording/gripper
+            # button across Arrange, focus loss or reconnect into the robot policy.
+            if not self._armed and not frame.face_buttons_released:
+                self.clear()
+                return
             if not frame.engaged:
                 self._armed = True
                 self._snapshot.last_disengaged_monotonic = captured

@@ -7,6 +7,7 @@ from humanoid.constants import EnvironmentVariable, Host, Port
 from humanoid.types.api import ApiEndpoint
 
 DEFAULT_API_ENDPOINT = ApiEndpoint(f"http://{Host.LOOPBACK}:{Port.API}")
+API_REQUEST_TIMEOUT_SECONDS = 3.0
 STATIC_ROOT = (Path(__file__).parents[1] / "ui" / "static").resolve()
 MAX_REQUEST_BYTES = 128 * 1024
 BROWSER_OPEN_DELAY_SECONDS = 0.25

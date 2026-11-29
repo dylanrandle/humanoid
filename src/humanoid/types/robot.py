@@ -10,6 +10,7 @@ from humanoid.hardware.config import RobotHardwareConfig
 from humanoid.state_estimation.config import RobotStateEstimationConfig
 from humanoid.types.actuator import ActuatorControlMode, ActuatorEffortSource, JointDriveConfig
 from humanoid.types.camera import RobotCameraConfig, camera_topics
+from humanoid.types.camera_rendering import GripperGhostConfig
 from humanoid.types.controllers import OmniwheelBaseConfig, OperationalSpaceConfig
 from humanoid.types.homing import HomingPreset
 
@@ -109,11 +110,12 @@ class RobotBaseConfig:
 
 @dataclass(frozen=True, kw_only=True)
 class RobotGripperConfig:
-    """Independently commanded gripper joints identified by URDF name."""
+    """Commanded gripper joints and optional camera ghost geometry."""
 
     joint_names: tuple[str, ...]
     units: tuple[Literal["m", "rad"], ...]
     closes_at_upper_limit: bool = False
+    ghost: GripperGhostConfig | None = None
 
     def __post_init__(self) -> None:
         if not self.joint_names:

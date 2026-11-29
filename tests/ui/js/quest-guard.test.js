@@ -12,6 +12,8 @@ async function browser(method = "requestSession") {
   const requests = [];
   let now = 100;
   let draw;
+  let domReady;
+  let mutated;
   const events = new Map();
   class Session {
     visibilityState = "visible";
@@ -19,6 +21,7 @@ async function browser(method = "requestSession") {
       handedness,
       profiles: ["meta-quest-touch-plus", "generic-trigger"],
       gripSpace: {},
+      gamepad: { buttons: Array.from({length: 6}, () => ({pressed: false})), axes: [0, 0, 0, 0] },
     }));
     get inputSources() {
       return this.sources;
@@ -77,7 +80,16 @@ async function browser(method = "requestSession") {
         ]),
       ),
     },
-    document: { addEventListener() {}, querySelector() {} },
+    document: {
+      addEventListener(name, callback) {
+        if (name === "DOMContentLoaded") domReady = callback;
+      },
+      querySelector() {},
+    },
+    MutationObserver: class {
+      constructor(callback) { mutated = callback; }
+      observe() {}
+    },
   };
   vm.runInNewContext(source, context);
   const socket = new window.WebSocket("wss://triskel.local:8443/ws");
@@ -91,6 +103,9 @@ async function browser(method = "requestSession") {
     window,
     fetched,
     requests,
+    document: context.document,
+    mount() { domReady(); },
+    mutate() { mutated(); },
     draw(tracked = true) {
       now += 20;
       draw(now, { getPose: () => (tracked ? {} : null) });
@@ -100,6 +115,36 @@ async function browser(method = "requestSession") {
     },
   };
 }
+
+test("Quest hides only the VR entry after Vuer mounts or remounts its controls", async () => {
+  const page = await browser();
+  const element = (textContent = "") => ({
+    textContent, style: {}, hidden: false, append() {}, addEventListener() {},
+  });
+  let buttons = [];
+  page.document.body = element();
+  page.document.createElement = () => element();
+  page.document.querySelectorAll = () => buttons;
+  page.mount(); // Vuer's React controls have not mounted yet.
+  for (let mount = 0; mount < 2; mount++) {
+    const vr = element("Virtual Reality");
+    const ar = element("Pass-through");
+    const unrelated = element("Virtual Reality");
+    let entered = false;
+    ar.onclick = () => { entered = true; };
+    const parent = { querySelectorAll: () => [vr, ar] };
+    vr.parentElement = ar.parentElement = parent;
+    buttons = [vr, ar, unrelated];
+    page.mutate();
+    assert.equal(vr.hidden, true);
+    assert.equal(vr.style.display, "none");
+    assert.equal(ar.hidden, false);
+    assert.equal(ar.style.display, undefined);
+    ar.onclick();
+    assert.equal(entered, true);
+    assert.equal(unrelated.hidden, false);
+  }
+});
 
 test("Quest pulses require native frames and both tracked controllers", async () => {
   const page = await browser();
@@ -134,7 +179,7 @@ test("Quest clock handshake stays out of Vuer's binary message handler", async (
       intercepted = true;
     },
   });
-  const reply = JSON.parse(page.socket.messages.at(-1));
+  const reply = page.socket.messages.map(JSON.parse).find(message => message.kind === "clock");
   assert.equal(intercepted, true);
   assert.equal(reply.nonce, "challenge");
   assert.ok(reply.client_ms > 0);
@@ -156,6 +201,7 @@ for (const method of ["requestSession", "offerSession"]) {
   test(`Quest ${method} disables hand tracking and installs the frame guard`, async () => {
     const page = await browser(method);
     assert.equal(page.requests[0].name, method);
+    assert.equal(page.requests[0].mode, "immersive-ar");
     assert.deepEqual(Array.from(page.requests[0].options.optionalFeatures), [
       "local-floor",
       "layers",
@@ -184,4 +230,40 @@ test("Quest emulated hands are excluded from initial sources and source-change e
   assert.deepEqual(Array.from(event.removed), []);
   page.draw();
   assert.equal(page.socket.messages.length, 0);
+});
+
+test("Arrange gestures send the interlock before a frame and require a new click to finish", async () => {
+  const page = await browser();
+  const right = page.session.sources[1];
+  right.gamepad.buttons[3].pressed = true;
+  page.draw();
+  let messages = page.socket.messages.map(JSON.parse);
+  assert.equal(messages[0].kind, "layout");
+  assert.equal(messages[0].arranging, true);
+  assert.equal(messages[1].kind, "frame");
+  page.draw();
+  assert.equal(page.socket.messages.map(JSON.parse).filter(m => m.kind === "layout").length, 1);
+  right.gamepad.buttons[3].pressed = false;
+  page.draw();
+  right.gamepad.buttons[3].pressed = true;
+  page.draw();
+  messages = page.socket.messages.map(JSON.parse).filter(m => m.kind === "layout");
+  assert.equal(messages.at(-1).arranging, false);
+});
+
+test("Y toggles head-follow on and off on separate presses while arranging", async () => {
+  const page = await browser();
+  page.session.sources[1].gamepad.buttons[3].pressed = true;
+  page.draw();
+  const left = page.session.sources[0];
+  left.gamepad.buttons[5].pressed = true;
+  page.draw();
+  page.draw(); // Holding Y must not toggle repeatedly.
+  left.gamepad.buttons[5].pressed = false;
+  page.draw();
+  left.gamepad.buttons[5].pressed = true;
+  page.draw();
+  const layouts = page.socket.messages.map(JSON.parse).filter(m => m.kind === "layout");
+  assert.deepEqual(layouts.map(m => m.preferences.follow_head), [false, true, false]);
+  assert.ok(layouts.every(m => m.arranging));
 });

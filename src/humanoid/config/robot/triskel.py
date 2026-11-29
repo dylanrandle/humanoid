@@ -26,6 +26,7 @@ from humanoid.state_estimation.root.wheel_dead_reckoning import (
 )
 from humanoid.types.actuator import ActuatorControlMode, ActuatorHardwareConfig, JointDriveConfig
 from humanoid.types.camera import DepthCamera, RobotCameraConfig
+from humanoid.types.camera_rendering import GripperGhostConfig
 from humanoid.types.controllers import OmniwheelBaseConfig, OperationalSpaceConfig
 from humanoid.types.homing import HomingPreset
 from humanoid.types.robot import (
@@ -197,6 +198,9 @@ GRIPPER_CONFIG = RobotGripperConfig(
     joint_names=(GRIPPER_ID,),
     units=("rad",),
     closes_at_upper_limit=True,
+    ghost=GripperGhostConfig(
+        meshes=("finger_1_fin.stl", "finger_2_fin.stl"),
+    ),
 )
 # Fin Ray body friction from TRI's LBM Eval 1.1.0 mesh-mimic hand. This is a
 # reference value until measured against Triskel's actual toy surfaces.

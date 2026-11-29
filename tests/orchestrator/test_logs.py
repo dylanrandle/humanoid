@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from multiprocessing import get_context
 from multiprocessing.queues import Queue
@@ -9,6 +10,53 @@ from humanoid.logger import setup_queue_logging
 
 TEST_RETAINED_ENTRIES = 2
 TEST_MAX_FILE_BYTES = 256
+
+
+def _fail_during_unpickle() -> None:
+    raise FileNotFoundError("missing worker bootstrap semaphore")
+
+
+class _BrokenSpawnArgument:
+    def __reduce__(self):
+        return _fail_during_unpickle, ()
+
+
+def test_log_service_captures_failure_before_worker_logging_starts(tmp_path, capfd):
+    log_path = tmp_path / "humanoid.log"
+    monitor = LogService(log_path)
+    child = get_context(PROCESS_START_METHOD).Process(
+        target=_write_child_log, args=(_BrokenSpawnArgument(),)
+    )
+    try:
+        monitor.capture_stderr()
+        child.start()
+        child.join(timeout=10)
+        assert child.exitcode == 1
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=5)
+        monitor.close()
+    messages = "\n".join(entry.message for entry in monitor.snapshot().entries)
+    assert "Traceback (most recent call last)" in messages
+    assert "FileNotFoundError: missing worker bootstrap semaphore" in messages
+    assert "missing worker bootstrap semaphore" in log_path.read_text()
+    assert "missing worker bootstrap semaphore" in capfd.readouterr().err
+
+
+def test_stderr_capture_drains_partial_lines_and_restores_descriptor(tmp_path, capfd):
+    monitor = LogService(tmp_path / "humanoid.log")
+    try:
+        monitor.capture_stderr()
+        monitor.capture_stderr()  # Repeated setup must not redirect into itself.
+        os.write(2, b"native failure without newline")
+    finally:
+        monitor.close()
+    os.write(2, b"after capture\n")
+    messages = "\n".join(entry.message for entry in monitor.snapshot().entries)
+    assert "native failure without newline" in messages
+    assert "after capture" not in messages
+    assert capfd.readouterr().err == "native failure without newlineafter capture\n"
 
 
 def _write_child_log(log_queue: Queue[logging.LogRecord]) -> None:

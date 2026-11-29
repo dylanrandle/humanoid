@@ -13,6 +13,8 @@ Package the current local code and deploy it to `/opt/humanoid`:
 Deployment installs locked dependencies, syncs TensorRT engines from `models/` via
 `rsync`, and configures the backend and local HTTPS gateway. It enables and restarts
 `humanoid.service` and `humanoid-gateway.service`, and enables Avahi for `.local` discovery.
+It also enables lingering for the backend service user so logout cleanup does not
+remove multiprocessing semaphores needed when starting stack workers later.
 If the engines are Git LFS pointers, run `git lfs pull --include='models/**/*.plan'` first.
 The robot needs no source checkout. The stack remains stopped until started from the UI.
 Deployment may prompt for `sudo`; use `--dry-run` to build without deploying.

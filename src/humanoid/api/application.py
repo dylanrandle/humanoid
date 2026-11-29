@@ -5,6 +5,7 @@ import uuid
 from functools import partial
 
 from humanoid.api.services.agent_tasks import AgentTaskService
+from humanoid.api.services.camera_ghost import CameraGhostService
 from humanoid.api.services.cameras import CameraFrameService
 from humanoid.api.services.logs import LogService
 from humanoid.api.services.modes import ModeService
@@ -93,6 +94,7 @@ class BackendApplication:
         self._observation_service: ObservationService | None = None
         self._streaming_service: StreamingService | None = None
         self._camera_frame_services: dict[str, CameraFrameService] = {}
+        self._camera_ghost_service: CameraGhostService | None = None
 
         # Monitors and telemetry.
         self.mode_monitor = ModeMonitor(Subscriber(url=lcm_url, topics=[Topic.ORCHESTRATOR_MODE]))
@@ -153,12 +155,24 @@ class BackendApplication:
     def _quest_camera_sources(self) -> QuestCameraSources:
         """Snapshot readers and generation together; retain lazy sensor initialization."""
         with self._lock:
+            cameras = self.camera_frame_services
+            config = ROBOT_CONFIGS[self.node_manager.robot]
+            ghost = config.gripper.ghost if config.gripper is not None else None
+            if (
+                cameras
+                and ghost is not None
+                and ghost.meshes
+                and self._camera_ghost_service is None
+            ):
+                self._camera_ghost_service = CameraGhostService(config, lcm_url=self.lcm_url)
             return QuestCameraSources(
                 generation=self.camera_generation,
                 sources={
-                    name: partial(camera.read_frame, "rgb")
-                    for name, camera in self.camera_frame_services.items()
+                    name: partial(camera.read_frame, "rgb") for name, camera in cameras.items()
                 },
+                ghost_geometry=(
+                    self._camera_ghost_service.geometry if self._camera_ghost_service else None
+                ),
             )
 
     def status(self) -> BackendStatus:
@@ -241,6 +255,9 @@ class BackendApplication:
         self.camera_generation += 1
         if self._streaming_service is not None:
             self._streaming_service.reset()
+        if self._camera_ghost_service is not None:
+            self._camera_ghost_service.close()
+            self._camera_ghost_service = None
         if self._observation_service is not None:
             self._observation_service.close()
             self._observation_service = None
